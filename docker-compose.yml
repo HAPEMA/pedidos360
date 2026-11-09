@@ -1,0 +1,49 @@
+# Clúster RabbitMQ de 2 nodos (SOLO para la demo). Guía completa: docs/RABBITMQ.md
+#
+#   cp .env.example .env        # y completar los valores
+#   docker compose up -d
+#   ./cluster-join.sh           # une rabbit2 a rabbit1 y aplica la política de alta disponibilidad
+#
+# Las apps (opcional) se agregan como overlay: docker compose -f docker-compose.yml -f docker-compose.apps.yml up -d --build
+
+x-rabbit: &rabbit
+  image: rabbitmq:3-management
+  restart: unless-stopped
+  environment: &rabbit-env
+    # Todos los nodos del clúster DEBEN compartir la misma cookie de Erlang.
+    RABBITMQ_ERLANG_COOKIE: ${RABBITMQ_ERLANG_COOKIE:?Define RABBITMQ_ERLANG_COOKIE en .env}
+    # Usuario de las apps (guest solo funciona desde localhost del propio contenedor).
+    RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?Define RABBITMQ_DEFAULT_USER en .env}
+    RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?Define RABBITMQ_DEFAULT_PASS en .env}
+  healthcheck:
+    test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+    interval: 15s
+    timeout: 10s
+    retries: 8
+    start_period: 40s
+
+services:
+  rabbit1:
+    <<: *rabbit
+    hostname: rabbit1            # el nombre del nodo es rabbit@rabbit1: debe ser fijo
+    container_name: rabbit1
+    ports:
+      # RABBITMQ_BIND_ADDR=127.0.0.1 por defecto: en una EC2 no se expone el broker a internet.
+      - "${RABBITMQ_BIND_ADDR:-127.0.0.1}:5672:5672"
+      - "${RABBITMQ_BIND_ADDR:-127.0.0.1}:15672:15672"
+    volumes:
+      - rabbit1_data:/var/lib/rabbitmq
+
+  rabbit2:
+    <<: *rabbit
+    hostname: rabbit2
+    container_name: rabbit2
+    ports:
+      - "${RABBITMQ_BIND_ADDR:-127.0.0.1}:5673:5672"
+      - "${RABBITMQ_BIND_ADDR:-127.0.0.1}:15673:15672"
+    volumes:
+      - rabbit2_data:/var/lib/rabbitmq
+
+volumes:
+  rabbit1_data:
+  rabbit2_data:

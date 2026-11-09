@@ -1,0 +1,93 @@
+# Microservicios (OPCIONAL). Se usa como overlay del compose de RabbitMQ:
+#   docker compose -f docker-compose.yml -f docker-compose.apps.yml up -d --build
+# Las variables salen de .env (ver .env.example). Dentro de la red de compose los servicios hablan con
+# rabbit1/rabbit2 y entre sí por nombre; los puertos de las apps se publican solo en RABBITMQ_BIND_ADDR.
+
+x-app: &app
+  restart: unless-stopped
+  depends_on:
+    rabbit1:
+      condition: service_healthy
+    rabbit2:
+      condition: service_healthy
+
+x-rabbit-env: &rabbit-env
+  RABBITMQ_HOST: rabbit1
+  RABBITMQ_PORT: "5672"
+  RABBITMQ_USER: ${RABBITMQ_DEFAULT_USER:?Define RABBITMQ_DEFAULT_USER en .env}
+  RABBITMQ_PASS: ${RABBITMQ_DEFAULT_PASS:?Define RABBITMQ_DEFAULT_PASS en .env}
+
+x-cognito-env: &cognito-env
+  COGNITO_ISSUER_URI: ${COGNITO_ISSUER_URI:?Define COGNITO_ISSUER_URI en .env}
+  COGNITO_CLIENT_ID: ${COGNITO_CLIENT_ID:?Define COGNITO_CLIENT_ID en .env}
+  FRONT_ORIGIN: ${FRONT_ORIGIN:-http://localhost:4200}
+
+services:
+  ms-catalogo:
+    <<: *app
+    build: ./pedidos360-ms-catalogo
+    ports:
+      - "${RABBITMQ_BIND_ADDR:-127.0.0.1}:8081:8081"
+    environment:
+      <<: [*rabbit-env, *cognito-env]
+      PORT: "8081"
+      DB_URL: ${CATALOGO_DB_URL:?Define CATALOGO_DB_URL en .env}
+      DB_USER: ${DB_USER:?Define DB_USER en .env}
+      DB_PASS: ${DB_PASS:?Define DB_PASS en .env}
+      NINJA_API_KEY: ${NINJA_API_KEY:?Define NINJA_API_KEY en .env}
+      NINJA_BASE_URL: ${NINJA_BASE_URL:-https://api.api-ninjas.com/v1}
+
+  ms-pedidos:
+    <<: *app
+    build: ./pedidos360-ms-pedidos
+    depends_on:
+      rabbit1:
+        condition: service_healthy
+      rabbit2:
+        condition: service_healthy
+      ms-catalogo:
+        condition: service_started
+    ports:
+      - "${RABBITMQ_BIND_ADDR:-127.0.0.1}:8082:8082"
+    environment:
+      <<: [*rabbit-env, *cognito-env]
+      PORT: "8082"
+      DB_URL: ${PEDIDOS_DB_URL:?Define PEDIDOS_DB_URL en .env}
+      DB_USER: ${DB_USER:?Define DB_USER en .env}
+      DB_PASS: ${DB_PASS:?Define DB_PASS en .env}
+      CATALOGO_URL: http://ms-catalogo:8081
+
+  ms-notificaciones:
+    <<: *app
+    build: ./pedidos360-ms-notificaciones
+    ports:
+      - "${RABBITMQ_BIND_ADDR:-127.0.0.1}:8083:8083"
+    environment:
+      <<: [*rabbit-env, *cognito-env]
+      PORT: "8083"
+      DB_URL: ${NOTIFICACIONES_DB_URL:?Define NOTIFICACIONES_DB_URL en .env}
+      DB_USER: ${DB_USER:?Define DB_USER en .env}
+      DB_PASS: ${DB_PASS:?Define DB_PASS en .env}
+
+  ms-documentos:
+    <<: *app
+    build: ./pedidos360-ms-documentos
+    ports:
+      - "${RABBITMQ_BIND_ADDR:-127.0.0.1}:8084:8084"
+    environment:
+      <<: [*rabbit-env, *cognito-env]
+      PORT: "8084"
+      DB_URL: ${DOCUMENTOS_DB_URL:?Define DOCUMENTOS_DB_URL en .env}
+      DB_USER: ${DB_USER:?Define DB_USER en .env}
+      DB_PASS: ${DB_PASS:?Define DB_PASS en .env}
+
+  ms-rabbit-admin:
+    <<: *app
+    build: ./pedidos360-ms-rabbit-admin
+    ports:
+      - "${RABBITMQ_BIND_ADDR:-127.0.0.1}:8085:8085"
+    environment:
+      <<: [*rabbit-env, *cognito-env]
+      PORT: "8085"
+      RABBITMQ_MGMT_URL: http://rabbit1:15672
+      RABBIT_ADMIN_GROUP: ${RABBIT_ADMIN_GROUP:-ADMIN}

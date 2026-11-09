@@ -1,0 +1,16 @@
+# Secretos: nunca se versionan (sí el ejemplo)
+.env
+*.env
+!*.env.example
+
+# Llaves
+*.pem
+
+# Los microservicios y el front son repositorios git independientes
+/pedidos360-*/
+
+# IDEs / SO
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
