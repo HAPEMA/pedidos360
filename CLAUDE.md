@@ -73,3 +73,9 @@ Cognito vía Amplify (Managed Login).
 - `UsuarioActual.sub()` (paquete `security` de notificaciones y documentos) lee el claim `sub`; es la única fuente de identidad por usuario.
 - `ms-rabbit-admin`: scope + grupo de Cognito `app.security.admin-group` (`RABBIT_ADMIN_GROUP`, por defecto `ADMIN`).
 - TODO: probar con un token real de Cognito (hoy los tests usan JWT simulado de Spring Security Test). No ejecutar contra AWS sin permiso.
+
+## Calidad y documentación (añadido)
+- `docs/RABBITMQ.md`: diagramas Mermaid de la topología, tabla de routing keys, flujos y manejo de ACK/NACK/DLQ.
+- `http/pedidos360.http`: requests de todos los endpoints (válidos e inválidos) y eventos simulados vía la API de RabbitMQ.
+- Cada repo tiene README con cómo compilar y ejecutar. Tests: `./mvnw test` en cada servicio y `npm test -- --watch=false` en el front.
+- TODO: quitar las colas sin consumidor `pedidos.notificaciones`/`catalogo.stock` (ver docs/RABBITMQ.md) cuando el usuario lo confirme.

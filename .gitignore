@@ -14,3 +14,11 @@
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Artefactos de build (los repos hijos los ignoran por su cuenta; esto protege la raíz)
+target/
+node_modules/
+dist/
+.angular/
+*.iml
+application-local.*

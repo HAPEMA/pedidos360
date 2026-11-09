@@ -1,0 +1,368 @@
+### Colección de requests de Pedidos360 (VS Code "REST Client" o IntelliJ/WebStorm "HTTP Client").
+###
+### Cómo usarla:
+###  1. Levanta los servicios (ver README.md) y, para los eventos, el clúster RabbitMQ (docs/RABBITMQ.md).
+###  2. Obtén un ACCESS token de Cognito (no el id token) y pégalo en @token (usuario normal) y @tokenAdmin
+###     (usuario del grupo ADMIN). El front lo muestra en la página "Mi sesión".
+###  3. Ejecuta cada request con el botón "Send Request" sobre la línea ###.
+###
+### No pegues tokens reales en un commit: este archivo solo trae placeholders.
+
+# --- Direcciones: servicios directos en local. Para probar a través de API Gateway usa su URL con /api ---
+@catalogo = http://localhost:8081
+@pedidos = http://localhost:8082
+@notificaciones = http://localhost:8083
+@documentos = http://localhost:8084
+@rabbitAdmin = http://localhost:8085
+# API Management de RabbitMQ (simular eventos). Usuario/clave de RABBITMQ_DEFAULT_USER/PASS de tu .env
+@rabbitMgmt = http://localhost:15672
+@rabbitUser = REEMPLAZAR
+@rabbitPass = REEMPLAZAR
+
+@token = PEGAR_ACCESS_TOKEN_DE_USUARIO
+@tokenAdmin = PEGAR_ACCESS_TOKEN_DE_ADMIN
+# sub del usuario dueño de @token (claim "sub"), para los eventos simulados
+@usuarioSub = PEGAR_SUB_DEL_USUARIO
+
+
+################################################################
+### 0. Health (único endpoint público)
+################################################################
+
+### Health de cada servicio: no pide token
+GET {{pedidos}}/actuator/health
+
+
+################################################################
+### 1. Catálogo y crear adopción (pedido)
+################################################################
+
+### Buscar una ficha de animal (BFF de API Ninjas)
+GET {{catalogo}}/api/animales/buscar?nombre=lion
+Authorization: Bearer {{token}}
+
+### Listar especies publicadas
+GET {{catalogo}}/api/especies
+Authorization: Bearer {{token}}
+
+### Publicar una especie (solo ADMIN + scope write)
+POST {{catalogo}}/api/especies
+Authorization: Bearer {{tokenAdmin}}
+Content-Type: application/json
+
+{
+  "nombreApi": "Lion",
+  "nombreEs": "León",
+  "precio": 150000,
+  "stock": 5
+}
+
+### CREAR ADOPCIÓN (pedido) -> publica pedido.creado -> aparece en /api/notificaciones
+POST {{pedidos}}/api/pedidos
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "especieId": 1,
+  "cantidad": 1
+}
+
+### Ver mis pedidos
+GET {{pedidos}}/api/pedidos
+Authorization: Bearer {{token}}
+
+### Cantidad fuera de rango (1 a 5) -> 400
+POST {{pedidos}}/api/pedidos
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "especieId": 1,
+  "cantidad": 99
+}
+
+
+################################################################
+### 2. Eventos simulados
+###    No existen aún las operaciones "asignar animal" y "confirmar adopción" en ms-pedidos, así que se
+###    publica el evento directo al exchange por la API de administración de RabbitMQ. El resultado
+###    {"routed":true} indica que al menos una cola lo recibió.
+################################################################
+
+### ASIGNAR ANIMAL (simulado) -> q.notif.asignacion -> notificación ANIMAL_ASIGNADO
+POST {{rabbitMgmt}}/api/exchanges/%2F/adopciones.pedidos/publish
+Authorization: Basic {{rabbitUser}} {{rabbitPass}}
+Content-Type: application/json
+
+{
+  "properties": { "content_type": "application/json" },
+  "routing_key": "animal.asignado",
+  "payload_encoding": "string",
+  "payload": "{\"pedidoId\":1,\"especieId\":1,\"usuarioSub\":\"{{usuarioSub}}\",\"ocurridoEn\":\"2026-11-09T10:00:00Z\"}"
+}
+
+### CONFIRMAR ADOPCIÓN (simulado) -> q.ticket.adopcion -> ticket en ms-documentos
+POST {{rabbitMgmt}}/api/exchanges/%2F/adopciones.pedidos/publish
+Authorization: Basic {{rabbitUser}} {{rabbitPass}}
+Content-Type: application/json
+
+{
+  "properties": { "content_type": "application/json" },
+  "routing_key": "adopcion.confirmada",
+  "payload_encoding": "string",
+  "payload": "{\"pedidoId\":1,\"especieId\":1,\"animalNombre\":\"León\",\"usuarioSub\":\"{{usuarioSub}}\",\"ocurridoEn\":\"2026-11-09T10:00:00Z\"}"
+}
+
+### Payload inválido (sin usuarioSub) -> el listener lo manda a q.ticket.adopcion.dlq y loguea ERROR
+POST {{rabbitMgmt}}/api/exchanges/%2F/adopciones.pedidos/publish
+Authorization: Basic {{rabbitUser}} {{rabbitPass}}
+Content-Type: application/json
+
+{
+  "properties": { "content_type": "application/json" },
+  "routing_key": "adopcion.confirmada",
+  "payload_encoding": "string",
+  "payload": "{\"pedidoId\":2,\"animalNombre\":\"León\"}"
+}
+
+
+################################################################
+### 3. Notificaciones (ms-notificaciones) - solo las del usuario del token
+################################################################
+
+### VER NOTIFICACIONES
+GET {{notificaciones}}/api/notificaciones
+Authorization: Bearer {{token}}
+
+### Contador de no leídas
+GET {{notificaciones}}/api/notificaciones/no-leidas/count
+Authorization: Bearer {{token}}
+
+### Marcar como leída (scope write). Cambia el 1 por un id de tu lista; uno ajeno responde 404
+PATCH {{notificaciones}}/api/notificaciones/1/leida
+Authorization: Bearer {{token}}
+
+
+################################################################
+### 4. Tickets (ms-documentos) - solo los del usuario del token
+################################################################
+
+### VER TICKETS
+GET {{documentos}}/api/tickets
+Authorization: Bearer {{token}}
+
+### Ver un ticket (cambia el 1; uno ajeno responde 404)
+GET {{documentos}}/api/tickets/1
+Authorization: Bearer {{token}}
+
+
+################################################################
+### 5. rabbit-admin: ADMIN (scope + grupo de Cognito RABBIT_ADMIN_GROUP). Casos válidos
+################################################################
+
+### Crear cola simple
+POST {{rabbitAdmin}}/api/queues
+Authorization: Bearer {{tokenAdmin}}
+Content-Type: application/json
+
+{
+  "name": "q.demo",
+  "durable": true,
+  "autoDelete": false
+}
+
+### Crear cola CON su DLQ (crea q.demo2.dlq y la enlaza a adopciones.dlx)
+POST {{rabbitAdmin}}/api/queues
+Authorization: Bearer {{tokenAdmin}}
+Content-Type: application/json
+
+{
+  "name": "q.demo2",
+  "durable": true,
+  "autoDelete": false,
+  "conDlq": true
+}
+
+### Listar colas (usa la API de administración de RabbitMQ)
+GET {{rabbitAdmin}}/api/queues
+Authorization: Bearer {{tokenAdmin}}
+
+### Crear exchange
+POST {{rabbitAdmin}}/api/exchanges
+Authorization: Bearer {{tokenAdmin}}
+Content-Type: application/json
+
+{
+  "name": "ex.demo",
+  "type": "topic",
+  "durable": true,
+  "autoDelete": false
+}
+
+### Crear binding exchange -> cola
+POST {{rabbitAdmin}}/api/bindings
+Authorization: Bearer {{tokenAdmin}}
+Content-Type: application/json
+
+{
+  "queue": "q.demo",
+  "exchange": "ex.demo",
+  "routingKey": "demo.*"
+}
+
+### Eliminar binding (se identifica por el cuerpo)
+DELETE {{rabbitAdmin}}/api/bindings
+Authorization: Bearer {{tokenAdmin}}
+Content-Type: application/json
+
+{
+  "queue": "q.demo",
+  "exchange": "ex.demo",
+  "routingKey": "demo.*"
+}
+
+### Eliminar exchange
+DELETE {{rabbitAdmin}}/api/exchanges/ex.demo
+Authorization: Bearer {{tokenAdmin}}
+
+### Eliminar cola
+DELETE {{rabbitAdmin}}/api/queues/q.demo
+Authorization: Bearer {{tokenAdmin}}
+
+### Eliminar cola y su DLQ
+DELETE {{rabbitAdmin}}/api/queues/q.demo2?incluirDlq=true
+Authorization: Bearer {{tokenAdmin}}
+
+
+################################################################
+### 6. rabbit-admin: casos INVÁLIDOS
+################################################################
+
+### Nombre de cola vacío -> 400 {"detalles":{"name":"El nombre es obligatorio"}}
+POST {{rabbitAdmin}}/api/queues
+Authorization: Bearer {{tokenAdmin}}
+Content-Type: application/json
+
+{
+  "name": ""
+}
+
+### Nombre con caracteres no permitidos -> 400
+POST {{rabbitAdmin}}/api/queues
+Authorization: Bearer {{tokenAdmin}}
+Content-Type: application/json
+
+{
+  "name": "mala cola/../x"
+}
+
+### Nombre reservado amq.* -> 400
+POST {{rabbitAdmin}}/api/queues
+Authorization: Bearer {{tokenAdmin}}
+Content-Type: application/json
+
+{
+  "name": "amq.algo"
+}
+
+### durable no booleano -> 400
+POST {{rabbitAdmin}}/api/queues
+Authorization: Bearer {{tokenAdmin}}
+Content-Type: application/json
+
+{
+  "name": "q.malo",
+  "durable": "quizas"
+}
+
+### Tipo de exchange inválido -> 400 "El tipo debe ser direct, topic, fanout o headers"
+POST {{rabbitAdmin}}/api/exchanges
+Authorization: Bearer {{tokenAdmin}}
+Content-Type: application/json
+
+{
+  "name": "ex.malo",
+  "type": "banana"
+}
+
+### Binding sin routingKey -> 400
+POST {{rabbitAdmin}}/api/bindings
+Authorization: Bearer {{tokenAdmin}}
+Content-Type: application/json
+
+{
+  "queue": "q.demo",
+  "exchange": "ex.demo"
+}
+
+### Crear una cola que ya existe -> 409 (ejecuta dos veces el "Crear cola simple")
+POST {{rabbitAdmin}}/api/queues
+Authorization: Bearer {{tokenAdmin}}
+Content-Type: application/json
+
+{
+  "name": "q.notif.pedido"
+}
+
+### Eliminar infraestructura protegida -> 409
+DELETE {{rabbitAdmin}}/api/queues/q.notif.pedido
+Authorization: Bearer {{tokenAdmin}}
+
+### Eliminar una cola que no existe -> 404
+DELETE {{rabbitAdmin}}/api/queues/no.existe.nunca
+Authorization: Bearer {{tokenAdmin}}
+
+### Binding con exchange inexistente -> 404
+POST {{rabbitAdmin}}/api/bindings
+Authorization: Bearer {{tokenAdmin}}
+Content-Type: application/json
+
+{
+  "queue": "q.notif.pedido",
+  "exchange": "ex.no.existe",
+  "routingKey": "x"
+}
+
+
+################################################################
+### 7. Seguridad: token inválido, sin token, sin permisos
+################################################################
+
+### SIN TOKEN -> 401 en JSON {"status":401,"error":"..."}
+GET {{rabbitAdmin}}/api/queues
+
+### TOKEN INVÁLIDO -> 401
+GET {{rabbitAdmin}}/api/queues
+Authorization: Bearer esto.no.es.un.jwt
+
+### Token de usuario normal (sin grupo admin) en rabbit-admin -> 403
+GET {{rabbitAdmin}}/api/queues
+Authorization: Bearer {{token}}
+
+### Sin token en notificaciones -> 401
+GET {{notificaciones}}/api/notificaciones
+
+### Token inválido en tickets -> 401
+GET {{documentos}}/api/tickets
+Authorization: Bearer esto.no.es.un.jwt
+
+### Sin token en pedidos -> 401
+POST {{pedidos}}/api/pedidos
+Content-Type: application/json
+
+{
+  "especieId": 1,
+  "cantidad": 1
+}
+
+### Usuario normal intentando publicar una especie (requiere ADMIN) -> 403
+POST {{catalogo}}/api/especies
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "nombreApi": "Lion",
+  "nombreEs": "León",
+  "precio": 1,
+  "stock": 1
+}
