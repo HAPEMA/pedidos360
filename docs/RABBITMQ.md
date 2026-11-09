@@ -1,6 +1,6 @@
-# RabbitMQ en Pedidos360: clúster de 2 nodos y contenedores
+# RabbitMQ en Pedidos360: arquitectura de mensajería, clúster de 2 nodos y contenedores
 
-Clúster de **demo** (rabbit1 + rabbit2 en el mismo host con Docker Compose) y contenedores de los microservicios.
+Este documento es la referencia única de la arquitectura asíncrona (servicios, topología, eventos, flujos, ACK/DLQ) y del clúster de **demo** (rabbit1 + rabbit2 en el mismo host con Docker Compose) con los contenedores de los microservicios.
 
 > Estado de verificación: los archivos de compose se validaron con `docker compose config`, y los scripts con `bash -n`.
 > **No se levantó el clúster** al escribir esto (el daemon de Docker no estaba corriendo). La primera ejecución real es tuya;
@@ -24,10 +24,24 @@ Clúster de **demo** (rabbit1 + rabbit2 en el mismo host con Docker Compose) y c
 
 Los puertos se publican en `127.0.0.1` (`RABBITMQ_BIND_ADDR`). Para exponerlos en otra interfaz, cámbialo en `.env` a propósito.
 
+## Servicios y endpoints
+
+| Servicio | Puerto | Rol en la mensajería | Endpoints |
+|---|---|---|---|
+| `ms-catalogo` | 8081 | No participa (solo declara los exchanges compartidos) | `GET /api/animales/buscar`, `GET/POST /api/especies` |
+| `ms-pedidos` | 8082 | **Productor** de los 3 eventos | `GET /api/pedidos`, `GET /api/pedidos/{id}`, `POST /api/pedidos`, `POST /api/pedidos/{id}/asignar`, `POST /api/pedidos/{id}/confirmar`, `DELETE /api/pedidos/{id}` |
+| `ms-notificaciones` | 8083 | Consume `q.notif.pedido` y `q.notif.asignacion` | `GET /api/notificaciones`, `GET /api/notificaciones/no-leidas/count`, `PATCH /api/notificaciones/{id}/leida` |
+| `ms-documentos` | 8084 | Consume `q.ticket.adopcion` | `GET /api/tickets`, `GET /api/tickets/{id}` |
+| `ms-rabbit-admin` | 8085 | Administra la topología (Management API) | `/api/queues`, `/api/exchanges`, `/api/bindings` |
+
+Seguridad: todos validan el JWT de Cognito (firma, exp, iss, `token_use=access`, `client_id`); solo `/actuator/health` es público.
+Las operaciones de lectura piden scope `read`, las de escritura scope `write`; `ms-rabbit-admin` exige además el grupo admin.
+
 ## Topología: exchanges, colas, DLQ y bindings
 
-Todos los nombres viven en `application.yml` (bloque `app.rabbit.*`) de cada servicio; ningún controlador ni servicio declara colas,
-solo el `RabbitConfig` de cada uno. Las declaraciones son idempotentes (varios servicios declaran los mismos exchanges con los mismos argumentos).
+Los nombres viven solo en `application.yml` (bloque `app.rabbit.*`) de cada servicio. Las declaraciones son idempotentes
+(varios servicios declaran los mismos exchanges con los mismos argumentos): el **productor y cada consumidor declaran los exchanges**,
+y **cada consumidor declara su cola, su DLQ y los bindings**. `ms-pedidos` solo publica y `ms-catalogo` no tiene colas.
 
 ```mermaid
 flowchart LR
@@ -38,15 +52,13 @@ flowchart LR
     EX{{"adopciones.pedidos<br/>(topic, durable)"}}
     DLX{{"adopciones.dlx<br/>(direct, durable)"}}
 
-    PUB -->|"pedido.creado<br/>(activo)"| EX
-    PUB -.->|"animal.asignado<br/>(sin productor aún)"| EX
-    PUB -.->|"adopcion.confirmada<br/>(sin productor aún)"| EX
+    PUB -->|"pedido.creado"| EX
+    PUB -->|"animal.asignado"| EX
+    PUB -->|"adopcion.confirmada"| EX
 
     EX -->|"pedido.creado"| QN["q.notif.pedido"]
     EX -->|"animal.asignado"| QA["q.notif.asignacion"]
     EX -->|"adopcion.confirmada"| QT["q.ticket.adopcion"]
-    EX -->|"pedido.creado"| QX1["pedidos.notificaciones<br/>⚠ sin consumidor"]
-    EX -->|"pedido.creado"| QX2["catalogo.stock<br/>⚠ sin consumidor"]
 
     QN --> NOT["ms-notificaciones<br/>NotificacionesListener"]
     QA --> NOT
@@ -55,64 +67,85 @@ flowchart LR
     QN -.->|"nack requeue=false"| DLX
     QA -.->|"nack requeue=false"| DLX
     QT -.->|"nack requeue=false"| DLX
-    QX1 -.-> DLX
-    QX2 -.-> DLX
 
     DLX -->|"q.notif.pedido.dlq"| DQN["q.notif.pedido.dlq"]
     DLX -->|"q.notif.asignacion.dlq"| DQA["q.notif.asignacion.dlq"]
     DLX -->|"q.ticket.adopcion.dlq"| DQT["q.ticket.adopcion.dlq"]
-    DLX -->|"pedidos.notificaciones.dlq"| DQX1["pedidos.notificaciones.dlq"]
-    DLX -->|"catalogo.stock.dlq"| DQX2["catalogo.stock.dlq"]
 ```
 
-Línea continua = implementado y activo. Línea punteada = existe la topología pero aún no hay productor (el evento está definido en
-`ms-pedidos`, falta la operación que lo dispare) o es el camino de dead-letter.
+Línea continua = camino normal; punteada = dead-letter.
 
-### Colas y exchanges
+### Listado final: exchanges, colas, DLQ y bindings
 
-| Elemento | Tipo | Declarado por | Binding | Dead-letter |
-|---|---|---|---|---|
-| `adopciones.pedidos` | exchange topic, durable | ms-pedidos, ms-catalogo, ms-notificaciones, ms-documentos | — | — |
-| `adopciones.dlx` | exchange direct, durable | los mismos 4 | — | — |
-| `q.notif.pedido` | cola durable | ms-notificaciones | `pedido.creado` | DLX `adopciones.dlx`, key `q.notif.pedido.dlq` |
-| `q.notif.asignacion` | cola durable | ms-notificaciones | `animal.asignado` | key `q.notif.asignacion.dlq` |
-| `q.ticket.adopcion` | cola durable | ms-documentos | `adopcion.confirmada` | key `q.ticket.adopcion.dlq` |
-| `pedidos.notificaciones` ⚠ | cola durable | ms-pedidos | `pedido.creado` | key `pedidos.notificaciones.dlq` |
-| `catalogo.stock` ⚠ | cola durable | ms-catalogo | `pedido.creado` | key `catalogo.stock.dlq` |
-| `{cola}.dlq` | cola durable | el mismo servicio de la cola | `{cola}.dlq` en `adopciones.dlx` | — |
+| Tipo | Nombre | Declarado por | Detalle |
+|---|---|---|---|
+| Exchange | `adopciones.pedidos` | pedidos, catalogo, notificaciones, documentos | topic, durable |
+| Exchange | `adopciones.dlx` | los mismos 4 | direct, durable |
+| Cola | `q.notif.pedido` | ms-notificaciones | durable; `x-dead-letter-exchange=adopciones.dlx`, `x-dead-letter-routing-key=q.notif.pedido.dlq` |
+| Cola | `q.notif.asignacion` | ms-notificaciones | ídem, key `q.notif.asignacion.dlq` |
+| Cola | `q.ticket.adopcion` | ms-documentos | ídem, key `q.ticket.adopcion.dlq` |
+| DLQ | `q.notif.pedido.dlq` | ms-notificaciones | durable |
+| DLQ | `q.notif.asignacion.dlq` | ms-notificaciones | durable |
+| DLQ | `q.ticket.adopcion.dlq` | ms-documentos | durable |
 
-> ⚠ **`pedidos.notificaciones` y `catalogo.stock` no tienen consumidor.** Se declararon al configurar RabbitMQ con casos de uso
-> supuestos que nunca se implementaron y fueron reemplazados por `q.notif.pedido`. Mientras existan, cada `pedido.creado` deja un
-> mensaje en ambas y **crecen sin límite**. Recomendación: quitarlas de `RabbitConfig`/`application.yml` de `ms-pedidos` y `ms-catalogo`
-> y borrar las colas con `ms-rabbit-admin` (están marcadas como protegidas en `app.rabbit.protegidos`; hay que quitarlas de esa lista primero).
+| Binding | Exchange | Routing key | Destino |
+|---|---|---|---|
+| 1 | `adopciones.pedidos` | `pedido.creado` | `q.notif.pedido` |
+| 2 | `adopciones.pedidos` | `animal.asignado` | `q.notif.asignacion` |
+| 3 | `adopciones.pedidos` | `adopcion.confirmada` | `q.ticket.adopcion` |
+| 4 | `adopciones.dlx` | `q.notif.pedido.dlq` | `q.notif.pedido.dlq` |
+| 5 | `adopciones.dlx` | `q.notif.asignacion.dlq` | `q.notif.asignacion.dlq` |
+| 6 | `adopciones.dlx` | `q.ticket.adopcion.dlq` | `q.ticket.adopcion.dlq` |
 
-### Routing keys
+Son exactamente **3 colas de negocio con su DLQ**. El nombre de la DLQ y su routing key es siempre `{cola}` + `app.rabbit.dlq-suffix` (`.dlq`).
+`ms-rabbit-admin` marca todo lo anterior como protegido (`app.rabbit.protegidos`): no se puede borrar desde su API.
 
-| Routing key | Evento | Publica | Cola destino (consumidor) | Estado |
-|---|---|---|---|---|
-| `pedido.creado` | `PedidoCreadoEvent` | `PedidoController.crear` (tras guardar el pedido) | `q.notif.pedido` (ms-notificaciones) | **Activo** |
-| `animal.asignado` | `AnimalAsignadoEvent` | *(sin punto de publicación: no existe la operación de asignar)* | `q.notif.asignacion` (ms-notificaciones) | Pendiente de productor |
-| `adopcion.confirmada` | `AdopcionConfirmadaEvent` | *(sin punto de publicación: no existe la operación de confirmar)* | `q.ticket.adopcion` (ms-documentos) | Pendiente de productor |
-| `{cola}.dlq` | mensaje rechazado | RabbitMQ (por `x-dead-letter-routing-key`) | `{cola}.dlq` | Activo |
+### Routing keys y eventos
 
-El nombre de la DLQ y su routing key es siempre `{cola}` + `app.rabbit.dlq-suffix` (`.dlq`).
+| Routing key | Evento | Lo publica | Cola destino (consumidor) |
+|---|---|---|---|
+| `pedido.creado` | `PedidoCreadoEvent` | `POST /api/pedidos` | `q.notif.pedido` (ms-notificaciones) |
+| `animal.asignado` | `AnimalAsignadoEvent` | `POST /api/pedidos/{id}/asignar` | `q.notif.asignacion` (ms-notificaciones) |
+| `adopcion.confirmada` | `AdopcionConfirmadaEvent` | `POST /api/pedidos/{id}/confirmar` | `q.ticket.adopcion` (ms-documentos) |
+| `{cola}.dlq` | mensaje rechazado | RabbitMQ (por `x-dead-letter-routing-key`) | `{cola}.dlq` |
+
+### Sobre del evento
+
+No hay un envoltorio genérico: el cuerpo del mensaje es el propio evento en **JSON plano** (`content_type: application/json`, conversor
+`JacksonJsonMessageConverter`), publicado al exchange `adopciones.pedidos` con la routing key de la tabla. `ocurridoEn` es ISO-8601 UTC.
+`usuarioSub` es siempre el claim `sub` del **dueño del pedido**, nunca un dato del body de la request (si un ADMIN opera el pedido de otro,
+el evento lleva el `sub` del dueño). Los tres eventos están fijados por `ContratoEventosTest` (ms-pedidos), y los consumidores tienen copia local del contrato.
+
+```jsonc
+// pedido.creado
+{ "pedidoId": 1, "especieId": 2, "especieNombre": "Perro", "cantidad": 1, "total": 1000,
+  "usuarioSub": "<sub>", "ocurridoEn": "2026-11-09T10:00:00Z" }
+// animal.asignado
+{ "pedidoId": 1, "especieId": 2, "usuarioSub": "<sub>", "ocurridoEn": "2026-11-09T10:00:00Z" }
+// adopcion.confirmada
+{ "pedidoId": 1, "especieId": 2, "animalNombre": "Perro", "usuarioSub": "<sub>", "ocurridoEn": "2026-11-09T10:00:00Z" }
+```
 
 ## Flujo de cada caso de uso
 
-Todos los eventos llevan `usuarioSub`: el claim `sub` del JWT del usuario que origina la acción, nunca un dato del body.
+Estados del pedido: `PENDIENTE` → (`/asignar`) → `ASIGNADO` → (`/confirmar`) → `CONFIRMADO`. `CANCELADO` existe pero ninguna operación lo alcanza todavía.
+`/asignar` y `/confirmar` exigen scope `write` y que quien llama sea el **dueño del pedido (claim `sub`) o un ADMIN**; si no, 403.
+Si el estado no corresponde, 409 con el mensaje en `error` (p. ej. *"No se puede confirmar la adopción del pedido 3: está en estado PENDIENTE (primero hay que asignar el animal)"*).
+El evento se publica **después** de guardar en la BD; si RabbitMQ falla se registra en ERROR y la respuesta HTTP no cambia.
 
-1. **Crear adopción (pedido)** — *implementado de punta a punta.*
-   `POST /api/pedidos` → `ms-pedidos` guarda el `Pedido` (transacción confirmada) → `EventoPublisher` publica `pedido.creado`
-   (si Rabbit falla se registra en ERROR y la respuesta 201 no cambia) → `q.notif.pedido` → `ms-notificaciones` guarda una
+1. **Crear adopción (pedido)**
+   `POST /api/pedidos` → guarda el `Pedido` (con `creado_por_sub`) → publica `pedido.creado` → `q.notif.pedido` → `ms-notificaciones` guarda una
    `Notificacion` `PEDIDO_CREADO` no leída → el usuario la ve con `GET /api/notificaciones` y el contador del navbar (`/no-leidas/count`).
-2. **Asignar animal** — *consumidor listo, falta productor.*
-   Cuando exista la operación, `ms-pedidos` publicará `animal.asignado` → `q.notif.asignacion` → `ms-notificaciones` guarda
-   `ANIMAL_ASIGNADO`. Mientras tanto se puede probar publicando el evento a mano (ver `http/pedidos360.http`).
-3. **Confirmar adopción** — *consumidor listo, falta productor.*
-   Cuando exista la operación, `ms-pedidos` publicará `adopcion.confirmada` (con `animalNombre`) → `q.ticket.adopcion` →
+2. **Asignar animal**
+   `POST /api/pedidos/{id}/asignar` (PENDIENTE → ASIGNADO) → publica `animal.asignado` → `q.notif.asignacion` → `ms-notificaciones` guarda `ANIMAL_ASIGNADO`.
+3. **Confirmar adopción**
+   `POST /api/pedidos/{id}/confirmar` (ASIGNADO → CONFIRMADO) → publica `adopcion.confirmada` (con `animalNombre`) → `q.ticket.adopcion` →
    `ms-documentos` genera el ticket (código único `TCK-AAAAMMDD-XXXXXXXX`, usuario, animal, fecha) en `ticket_adopcion` →
    el usuario lo ve con `GET /api/tickets`. Es idempotente por `adopcion_id`: un mensaje duplicado no crea un segundo ticket.
 4. **Administrar la topología** — `ms-rabbit-admin` (`/api/queues`, `/api/exchanges`, `/api/bindings`), solo scope + grupo de Cognito admin.
+
+Compatibilidad: los pedidos creados antes de la columna `creado_por_sub` no la tienen. Su dueño (reconocido por `username`) puede operarlos y la
+columna se completa en ese momento; si un ADMIN opera uno de esos pedidos antes, el cambio se guarda pero **no se publica el evento** (no hay `sub` al que dirigirlo) y queda un WARN en el log.
 
 ## Manejo de ACK / NACK / DLQ
 
@@ -146,7 +179,7 @@ Notas de operación:
   una vez corregida la causa.
 - La publicación en `ms-pedidos` es "mejor esfuerzo": no usa *publisher confirms* ni *outbox*. Si el broker está caído en ese instante, el evento
   se pierde (queda el ERROR en el log) aunque el pedido sí se guardó.
-- Los tests que lo verifican: `NotificacionesListenerTest`, `TicketListenerTest` (ack, nack, DLQ y log ERROR) y `PedidoEventosTest` (publicación).
+- Los tests que lo verifican: `NotificacionesListenerTest`, `TicketListenerTest` (ack, nack, DLQ y log ERROR), `PedidoEventosTest` y `PedidoAdopcionTest` (publicación), `ContratoEventosTest` + `TicketEndToEndTest` + `AsignacionEndToEndTest` (el JSON de pedidos genera el ticket y la notificación).
 
 ## Levantarlo en local
 
@@ -217,6 +250,8 @@ Las apps se conectan a un solo host (`RABBITMQ_HOST`); no hay balanceador delant
 hay que cambiar `RABBITMQ_HOST`/`RABBITMQ_PORT` o poner un balanceador/DNS delante. Es una limitación conocida de la demo.
 
 ## Levantarlo en una EC2
+
+> Pasos exactos y completos (bases de datos, clonado de los 7 repos, `.env`, arranque): `docs/PENDIENTES_MANUALES.md` §1 y §4. Lo de abajo es el resumen.
 
 Todo es manual y desde la propia instancia; nada de esto lo ejecuta el repositorio contra AWS.
 

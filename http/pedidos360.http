@@ -21,6 +21,8 @@
 
 @token = PEGAR_ACCESS_TOKEN_DE_USUARIO
 @tokenAdmin = PEGAR_ACCESS_TOKEN_DE_ADMIN
+# usuario que NO es dueño del pedido (para los 403)
+@tokenOtroUsuario = PEGAR_ACCESS_TOKEN_DE_OTRO_USUARIO
 # sub del usuario dueño de @token (claim "sub"), para los eventos simulados
 @usuarioSub = PEGAR_SUB_DEL_USUARIO
 
@@ -34,7 +36,7 @@ GET {{pedidos}}/actuator/health
 
 
 ################################################################
-### 1. Catálogo y crear adopción (pedido)
+### 1. Catálogo, crear adopción (pedido), asignar y confirmar
 ################################################################
 
 ### Buscar una ficha de animal (BFF de API Ninjas)
@@ -82,11 +84,48 @@ Content-Type: application/json
 }
 
 
+### Asignar el animal al dueño del pedido (PENDIENTE -> ASIGNADO). Publica animal.asignado
+### Cambia el 1 por el id de tu pedido. Dueño del pedido o ADMIN; scope write.
+POST {{pedidos}}/api/pedidos/1/asignar
+Authorization: Bearer {{token}}
+
+### Confirmar la adopción (ASIGNADO -> CONFIRMADO). Publica adopcion.confirmada -> ticket en GET {{documentos}}/api/tickets
+POST {{pedidos}}/api/pedidos/1/confirmar
+Authorization: Bearer {{token}}
+
+### ADMIN asigna un pedido ajeno (el evento lleva el sub del dueño, no el del admin)
+POST {{pedidos}}/api/pedidos/1/asignar
+Authorization: Bearer {{tokenAdmin}}
+
+### INVÁLIDO: asignar un pedido ya asignado -> 409 {"status":409,"error":"No se puede asignar el pedido 1: está en estado ASIGNADO..."}
+POST {{pedidos}}/api/pedidos/1/asignar
+Authorization: Bearer {{token}}
+
+### INVÁLIDO: confirmar un pedido PENDIENTE (aún sin asignar) -> 409 "...primero hay que asignar el animal"
+### (crea un pedido nuevo y usa su id)
+POST {{pedidos}}/api/pedidos/2/confirmar
+Authorization: Bearer {{token}}
+
+### INVÁLIDO: confirmar dos veces -> 409 "...está en estado CONFIRMADO..."
+POST {{pedidos}}/api/pedidos/1/confirmar
+Authorization: Bearer {{token}}
+
+### INVÁLIDO: pedido de otro usuario (token de un usuario que no es el dueño ni ADMIN) -> 403 "No eres el dueño de este pedido"
+POST {{pedidos}}/api/pedidos/1/asignar
+Authorization: Bearer {{tokenOtroUsuario}}
+
+### INVÁLIDO: pedido inexistente -> 404
+POST {{pedidos}}/api/pedidos/999999/asignar
+Authorization: Bearer {{token}}
+
+### INVÁLIDO: sin token -> 401
+POST {{pedidos}}/api/pedidos/1/asignar
+
 ################################################################
 ### 2. Eventos simulados
-###    No existen aún las operaciones "asignar animal" y "confirmar adopción" en ms-pedidos, así que se
-###    publica el evento directo al exchange por la API de administración de RabbitMQ. El resultado
-###    {"routed":true} indica que al menos una cola lo recibió.
+###    Ya existen asignar/confirmar en ms-pedidos (sección 1). Estas requests publican el evento directo al
+###    exchange por la API de administración de RabbitMQ, para probar los consumidores sin tocar pedidos.
+###    El resultado {"routed":true} indica que al menos una cola lo recibió.
 ################################################################
 
 ### ASIGNAR ANIMAL (simulado) -> q.notif.asignacion -> notificación ANIMAL_ASIGNADO

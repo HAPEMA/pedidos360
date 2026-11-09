@@ -19,12 +19,13 @@ La carpeta raíz **no es un repositorio git**: contiene 3 repos independientes (
 
 ### Entidades / tablas
 - `Especie` → `especie` (+ `especie_ubicacion` por `@ElementCollection`): nombreApi (único), nombreEs, nombreCientifico, habitat, dieta, velocidadMaxima, esperanzaVida, precio, stock.
-- `Pedido` → `pedido`: especieId, especieNombre, cantidad, precioUnitario, total, estado (`PENDIENTE|CONFIRMADO|CANCELADO`, STRING), creadoPor (claim `username`), creadoEn.
+- `Pedido` → `pedido`: especieId, especieNombre, cantidad, precioUnitario, total, estado (`PENDIENTE|ASIGNADO|CONFIRMADO|CANCELADO`, STRING), creadoPor (claim `username`), creadoPorSub (claim `sub`, nullable en pedidos viejos), creadoEn.
 - Los dos servicios tienen BD separada (`catalogo_db`, `pedidos_db`); no hay FK entre ellas.
 
 ### Endpoints actuales (no tocar)
 - catalogo: `GET /api/animales/buscar?nombre=`, `GET /api/especies`, `GET /api/especies/{id}`, `POST /api/especies` (scope write + rol ADMIN).
 - pedidos: `GET /api/pedidos`, `GET /api/pedidos/{id}`, `POST /api/pedidos`, `DELETE /api/pedidos/{id}` (scope write + ADMIN).
+- pedidos (añadidos): `POST /api/pedidos/{id}/asignar` (PENDIENTE→ASIGNADO) y `/confirmar` (ASIGNADO→CONFIRMADO); scope write + dueño (`sub`) o ADMIN; 409 si el estado no corresponde; publican `animal.asignado` / `adopcion.confirmada` tras guardar.
 - Ambos: `/actuator/health` público; todo lo demás `denyAll`.
 
 ### Seguridad / JWT (defense in depth)
@@ -60,11 +61,9 @@ Cognito vía Amplify (Managed Login).
 ## Pendientes / TODO conocidos
 - TODO: la regla pide `application.yml`, pero hoy la config es `application.properties`. Decidir: agregar `application.yml`
   solo con el bloque `app.rabbit.*` (Spring carga ambos) o migrar. Hasta que el usuario decida, usar `application.yml` solo para `app.rabbit.*`.
-- TODO: los `deploy/*.env.example` y los defaults de `application-local.properties` contienen IDs reales
-  (host RDS, User Pool ID, Client ID). No son secretos, pero la regla 2 pide placeholders: pedir permiso antes de limpiarlos (es cambio de lo existente).
-- TODO: el dominio de código sigue siendo pedidos/especies; aún no hay entidades de adopción. Confirmar con el usuario qué eventos asíncronos
-  se quieren (p. ej. pedido creado → notificación/stock) antes de diseñar exchanges y colas.
-- TODO: host/credenciales de RabbitMQ no definidos; usar `RABBITMQ_HOST`, `RABBITMQ_PORT`, `RABBITMQ_USER`, `RABBITMQ_PASS` por entorno.
+- TODO: `application-local.properties` (defaults de Cognito) y `environment*.ts` del front aún contienen el User Pool ID / Client ID / id de API Gateway reales
+  (son configuración funcional, no solo ejemplo). README y `*.env.example` ya usan placeholders. Pedir permiso antes de tocar lo funcional.
+- TODO: ejecutar `deploy/sql/03-pedidos-migracion.sql` en RDS antes de desplegar el ms-pedidos nuevo (CHECK de `estado` + columna `creado_por_sub`).
 
 ## Seguridad JWT en todos los servicios (añadido)
 - 5 servicios Spring Boot: `ms-catalogo`, `ms-pedidos`, `ms-notificaciones` (8083), `ms-documentos` (8084), `ms-rabbit-admin` (8085).
@@ -78,4 +77,5 @@ Cognito vía Amplify (Managed Login).
 - `docs/RABBITMQ.md`: diagramas Mermaid de la topología, tabla de routing keys, flujos y manejo de ACK/NACK/DLQ.
 - `http/pedidos360.http`: requests de todos los endpoints (válidos e inválidos) y eventos simulados vía la API de RabbitMQ.
 - Cada repo tiene README con cómo compilar y ejecutar. Tests: `./mvnw test` en cada servicio y `npm test -- --watch=false` en el front.
-- TODO: quitar las colas sin consumidor `pedidos.notificaciones`/`catalogo.stock` (ver docs/RABBITMQ.md) cuando el usuario lo confirme.
+- Topología final: exchanges `adopciones.pedidos` (topic) y `adopciones.dlx` (direct); 3 colas de negocio (`q.notif.pedido`, `q.notif.asignacion`, `q.ticket.adopcion`) cada una con su DLQ `{cola}.dlq`. Detalle en `docs/RABBITMQ.md` (único documento de arquitectura).
+- Despliegue en EC2: `docker-compose.apps.yml`, `deploy/ec2-clonar.sh`, `deploy/sql/*.sql` y los pasos en `docs/PENDIENTES_MANUALES.md`.
