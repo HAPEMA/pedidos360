@@ -1,5 +1,9 @@
 # Pendientes manuales (lo que no se pudo hacer ni verificar desde el repositorio)
 
+> **Actualización 2026-12-01 (reemplaza lo que contradiga más abajo):** los 9 repos están en GitHub; RDS ya tiene las bases y la
+> migración; el API Gateway tiene todas las rutas (incluida `/api/analitica/{proxy+}`); Kafka corre en una EC2 propia
+> (`kafka-pedidos360`). Ver `docs/KAFKA.md`.
+
 Todo el trabajo se hizo en local: sin `git push`, sin comandos contra AWS, sin Docker en ejecución (el daemon estaba apagado) y sin
 tokens reales de Cognito. Esta lista es lo que **tienes que hacer tú** y lo que **nadie ha comprobado todavía**.
 Marca cada casilla cuando lo hagas.

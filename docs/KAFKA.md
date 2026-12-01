@@ -143,6 +143,9 @@ docker compose -f docker-compose.kafka.yml -f docker-compose.kafka-apps.yml up -
 
 Memoria aproximada: 3 GB para Kafka y 0,8 GB para los dos servicios. En la nube se usa una EC2 `t3.large`.
 
+Despliegue actual: EC2 `kafka-pedidos360` (`t3.large`) con el repo raíz en `/opt/pedidos360`; acceso por AWS Systems Manager (Session Manager). Actualizar:
+`cd /opt/pedidos360 && sudo git pull && sudo docker compose -f docker-compose.kafka.yml -f docker-compose.kafka-apps.yml up -d --build`.
+
 En la EC2 de Kafka: `KAFKA_EXTERNAL_HOST` = IP privada, `KAFKA_BIND_ADDR=0.0.0.0`, y el Security Group abre 9092-9094
 **solo** desde el Security Group de la EC2 de las apps. Kafka no tiene TLS ni autenticación en este proyecto: nunca se
 expone a internet.
