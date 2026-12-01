@@ -1,0 +1,37 @@
+# Microservicios de Kafka (overlay de docker-compose.kafka.yml):
+#   docker compose -f docker-compose.kafka.yml -f docker-compose.kafka-apps.yml up -d --build
+# ms-analitica (8086) consume los tópicos; ms-kafka-admin (8087) los administra y queda solo en localhost.
+
+x-app: &app
+  restart: unless-stopped
+  depends_on:
+    kafka-init:
+      condition: service_completed_successfully
+
+x-env: &env
+  KAFKA_BOOTSTRAP_SERVERS: kafka1:29092,kafka2:29092,kafka3:29092
+  COGNITO_ISSUER_URI: ${COGNITO_ISSUER_URI:?Define COGNITO_ISSUER_URI en .env}
+  COGNITO_CLIENT_ID: ${COGNITO_CLIENT_ID:?Define COGNITO_CLIENT_ID en .env}
+  FRONT_ORIGIN: ${FRONT_ORIGIN:-http://localhost:4200}
+
+services:
+  ms-analitica:
+    <<: *app
+    build: ./pedidos360-ms-analitica
+    ports:
+      - "${APP_BIND_ADDR:-127.0.0.1}:8086:8086"
+    environment:
+      <<: *env
+      PORT: "8086"
+      JAVA_TOOL_OPTIONS: -Xmx384m
+
+  ms-kafka-admin:
+    <<: *app
+    build: ./pedidos360-ms-kafka-admin
+    ports:
+      - "127.0.0.1:8087:8087"
+    environment:
+      <<: *env
+      PORT: "8087"
+      KAFKA_ADMIN_GROUP: ${KAFKA_ADMIN_GROUP:-ADMIN}
+      JAVA_TOOL_OPTIONS: -Xmx256m

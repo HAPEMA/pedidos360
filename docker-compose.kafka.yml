@@ -1,0 +1,185 @@
+# Plataforma de streaming: 3 Zookeeper + 3 brokers Kafka + Kafka UI. Guía: docs/KAFKA.md
+#
+#   docker compose -f docker-compose.kafka.yml up -d
+#   Kafka UI: http://localhost:8090
+#
+# Las apps de Kafka se agregan como overlay:
+#   docker compose -f docker-compose.kafka.yml -f docker-compose.kafka-apps.yml up -d --build
+#
+# Kafka 4 eliminó Zookeeper: por eso la versión queda fija en la línea 7.8 de Confluent (Kafka 3.8).
+
+name: pedidos360-kafka
+
+x-zookeeper: &zookeeper
+  image: confluentinc/cp-zookeeper:7.8.0
+  restart: unless-stopped
+
+x-zookeeper-env: &zookeeper-env
+  ZOOKEEPER_CLIENT_PORT: "2181"
+  ZOOKEEPER_TICK_TIME: "2000"
+  ZOOKEEPER_INIT_LIMIT: "10"
+  ZOOKEEPER_SYNC_LIMIT: "5"
+  # Ensemble de 3: tolera la caída de 1 nodo (mayoría = 2).
+  ZOOKEEPER_SERVERS: zookeeper1:2888:3888;zookeeper2:2888:3888;zookeeper3:2888:3888
+  KAFKA_HEAP_OPTS: "-Xms128m -Xmx192m"
+
+x-kafka: &kafka
+  image: confluentinc/cp-kafka:7.8.0
+  restart: unless-stopped
+  depends_on:
+    - zookeeper1
+    - zookeeper2
+    - zookeeper3
+  healthcheck:
+    test: ["CMD", "bash", "-c", "kafka-broker-api-versions --bootstrap-server localhost:29092 > /dev/null 2>&1"]
+    interval: 20s
+    timeout: 15s
+    retries: 10
+    start_period: 30s
+
+x-kafka-env: &kafka-env
+  KAFKA_ZOOKEEPER_CONNECT: zookeeper1:2181,zookeeper2:2181,zookeeper3:2181
+  # INTERNAL: tráfico entre brokers y contenedores. EXTERNAL: clientes fuera de la red de Docker.
+  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+  KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+  KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+  KAFKA_NUM_PARTITIONS: "3"
+  KAFKA_DEFAULT_REPLICATION_FACTOR: "3"
+  # Con acks=all, al menos 2 réplicas deben confirmar: se tolera la caída de 1 broker sin perder datos.
+  KAFKA_MIN_INSYNC_REPLICAS: "2"
+  KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "3"
+  KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "3"
+  KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "2"
+  KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "1000"
+  # Compactación frecuente para que se pueda observar en la demo.
+  KAFKA_LOG_CLEANER_ENABLE: "true"
+  KAFKA_HEAP_OPTS: "-Xms384m -Xmx512m"
+
+services:
+  zookeeper1:
+    <<: *zookeeper
+    hostname: zookeeper1
+    environment:
+      <<: *zookeeper-env
+      ZOOKEEPER_SERVER_ID: "1"
+    volumes:
+      - zk1_data:/var/lib/zookeeper/data
+      - zk1_log:/var/lib/zookeeper/log
+
+  zookeeper2:
+    <<: *zookeeper
+    hostname: zookeeper2
+    environment:
+      <<: *zookeeper-env
+      ZOOKEEPER_SERVER_ID: "2"
+    volumes:
+      - zk2_data:/var/lib/zookeeper/data
+      - zk2_log:/var/lib/zookeeper/log
+
+  zookeeper3:
+    <<: *zookeeper
+    hostname: zookeeper3
+    environment:
+      <<: *zookeeper-env
+      ZOOKEEPER_SERVER_ID: "3"
+    volumes:
+      - zk3_data:/var/lib/zookeeper/data
+      - zk3_log:/var/lib/zookeeper/log
+
+  kafka1:
+    <<: *kafka
+    hostname: kafka1
+    environment:
+      <<: *kafka-env
+      KAFKA_BROKER_ID: "1"
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:29092,EXTERNAL://0.0.0.0:9092
+      # KAFKA_EXTERNAL_HOST: nombre o IP con que los clientes externos llegan a este host (en EC2, la IP privada).
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka1:29092,EXTERNAL://${KAFKA_EXTERNAL_HOST:-localhost}:9092
+    ports:
+      - "${KAFKA_BIND_ADDR:-127.0.0.1}:9092:9092"
+    volumes:
+      - kafka1_data:/var/lib/kafka/data
+
+  kafka2:
+    <<: *kafka
+    hostname: kafka2
+    environment:
+      <<: *kafka-env
+      KAFKA_BROKER_ID: "2"
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:29092,EXTERNAL://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka2:29092,EXTERNAL://${KAFKA_EXTERNAL_HOST:-localhost}:9093
+    ports:
+      - "${KAFKA_BIND_ADDR:-127.0.0.1}:9093:9093"
+    volumes:
+      - kafka2_data:/var/lib/kafka/data
+
+  kafka3:
+    <<: *kafka
+    hostname: kafka3
+    environment:
+      <<: *kafka-env
+      KAFKA_BROKER_ID: "3"
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:29092,EXTERNAL://0.0.0.0:9094
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka3:29092,EXTERNAL://${KAFKA_EXTERNAL_HOST:-localhost}:9094
+    ports:
+      - "${KAFKA_BIND_ADDR:-127.0.0.1}:9094:9094"
+    volumes:
+      - kafka3_data:/var/lib/kafka/data
+
+  # Crea los tópicos del proyecto (idempotente) y termina. Los valores coinciden con app.kafka.* de los servicios.
+  kafka-init:
+    image: confluentinc/cp-kafka:7.8.0
+    depends_on:
+      kafka1:
+        condition: service_healthy
+      kafka2:
+        condition: service_healthy
+      kafka3:
+        condition: service_healthy
+    restart: "no"
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        crear() {
+          nombre=$$1; shift
+          kafka-topics --bootstrap-server kafka1:29092 --create --if-not-exists \
+            --topic "$$nombre" --partitions 3 --replication-factor 3 --config min.insync.replicas=2 "$$@"
+        }
+        # Historial de eventos: se borra por antigüedad (7 días).
+        crear adopciones.eventos --config cleanup.policy=delete --config retention.ms=604800000
+        # Estado actual por pedido: se compacta y conserva el último valor de cada clave.
+        crear adopciones.estado --config cleanup.policy=compact --config min.cleanable.dirty.ratio=0.1 --config segment.ms=600000 --config delete.retention.ms=3600000
+        # Mensajes que no se pudieron procesar (14 días para revisarlos).
+        crear adopciones.eventos.errores --config cleanup.policy=delete --config retention.ms=1209600000
+        kafka-topics --bootstrap-server kafka1:29092 --describe
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:v0.7.2
+    restart: unless-stopped
+    depends_on:
+      kafka1:
+        condition: service_healthy
+    environment:
+      KAFKA_CLUSTERS_0_NAME: pedidos360
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka1:29092,kafka2:29092,kafka3:29092
+      KAFKA_CLUSTERS_0_ZOOKEEPER: zookeeper1:2181
+      DYNAMIC_CONFIG_ENABLED: "false"
+      # Con KAFKA_UI_AUTH_TYPE=LOGIN_FORM pide usuario y clave (obligatorio si el puerto sale de localhost).
+      AUTH_TYPE: ${KAFKA_UI_AUTH_TYPE:-DISABLED}
+      SPRING_SECURITY_USER_NAME: ${KAFKA_UI_USER:-admin}
+      SPRING_SECURITY_USER_PASSWORD: ${KAFKA_UI_PASSWORD:-}
+      JAVA_OPTS: "-Xms128m -Xmx384m"
+    ports:
+      - "${KAFKA_UI_BIND_ADDR:-127.0.0.1}:8090:8080"
+
+volumes:
+  zk1_data:
+  zk1_log:
+  zk2_data:
+  zk2_log:
+  zk3_data:
+  zk3_log:
+  kafka1_data:
+  kafka2_data:
+  kafka3_data:

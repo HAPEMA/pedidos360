@@ -405,3 +405,62 @@ Content-Type: application/json
   "precio": 1,
   "stock": 1
 }
+
+### ------------------------------------------------------------------
+### Kafka: analítica (ms-analitica, 8086) y administración (ms-kafka-admin, 8087). Requieren token de un ADMIN.
+@analitica = http://localhost:8086
+@kafkaAdmin = http://localhost:8087
+
+### Resumen en vivo
+GET {{analitica}}/api/analitica/resumen
+Authorization: Bearer {{token}}
+
+### Últimos eventos consumidos (con partición y offset)
+GET {{analitica}}/api/analitica/eventos
+Authorization: Bearer {{token}}
+
+### Mensajes enviados al tópico de errores
+GET {{analitica}}/api/analitica/errores
+Authorization: Bearer {{token}}
+
+### Brokers del clúster
+GET {{kafkaAdmin}}/api/kafka/cluster
+Authorization: Bearer {{token}}
+
+### Detalle de un tópico (líder, réplicas, ISR, offsets, configuración)
+GET {{kafkaAdmin}}/api/kafka/topics/adopciones.eventos
+Authorization: Bearer {{token}}
+
+### Crear un tópico
+POST {{kafkaAdmin}}/api/kafka/topics
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{"name":"demo.prueba","partitions":3,"replicationFactor":3,"configs":{"retention.ms":"60000"}}
+
+### Modificar particiones y configuración
+PUT {{kafkaAdmin}}/api/kafka/topics/demo.prueba
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{"partitions":6,"configs":{"retention.ms":"120000"}}
+
+### Eliminar
+DELETE {{kafkaAdmin}}/api/kafka/topics/demo.prueba
+Authorization: Bearer {{token}}
+
+### Inválido: tópico protegido (409)
+DELETE {{kafkaAdmin}}/api/kafka/topics/adopciones.eventos
+Authorization: Bearer {{token}}
+
+### Lag del grupo de métricas
+GET {{kafkaAdmin}}/api/kafka/groups/analitica-metricas
+Authorization: Bearer {{token}}
+
+### Reprocesar desde el inicio (con ms-analitica detenido; si no, 409)
+POST {{kafkaAdmin}}/api/kafka/groups/analitica-metricas/reset-offsets
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{"topic":"adopciones.eventos","to":"EARLIEST"}
+
